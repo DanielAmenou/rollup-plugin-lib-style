@@ -16,7 +16,7 @@ There are two common approaches to bundling and distributing styles from a libra
 **rollup-plugin-lib-style** takes a fundamentally better approach for libraries: it generates a **separate CSS file per component**, automatically scoped with CSS modules. This gives you:
 
 - **Zero runtime cost** -- styles are plain CSS files, not JavaScript. No runtime style injection, no extra computation on the client.
-- **Tree-shakeable CSS** -- when a consumer imports a component, only that component's CSS is loaded. Unused components contribute zero CSS to the final bundle.
+- **Tree-shakeable CSS** -- when a consumer imports a component, only that component's CSS is loaded. Unused components contribute zero CSS to the final bundle (this relies on the [`sideEffects` field](#publishing-the-sideeffects-field) of your `package.json`).
 - **Scoped by default** -- CSS module hashing prevents class name collisions between your library and the consuming application, with no extra setup.
 - **Preprocessor agnostic** -- works out of the box with CSS and SASS/SCSS, and supports Less, Stylus, and any other preprocessor via custom loaders.
 - **preserveModules-friendly** -- each emitted chunk gets a CSS import path computed relative to its own location, so preserving the source module structure, code splitting, and hashed asset names all work out of the box.
@@ -98,6 +98,39 @@ export default {
 ```
 
 Internally, the plugin emits each CSS file as a Rollup asset and rewrites the import specifier during `renderChunk` using Rollup's authoritative asset file names. This means `bundle.write()` and `bundle.generate()` both produce correct output -- no post-build rewrite step is required. The rewrite runs before other `renderChunk` plugins such as minifiers, so it doesn't matter where you list `terser()` in `plugins`.
+
+## Publishing: the `sideEffects` field
+
+The CSS imports this plugin generates bind nothing (`import "./Button.css"`), so they are side-effect imports. A consumer's bundler decides whether to keep them, and whether it may skip unused modules, from the `sideEffects` field in **your library's** `package.json`:
+
+| `sideEffects`  | What a consumer gets                                                                                 |
+| -------------- | ---------------------------------------------------------------------------------------------------- |
+| not set        | All of the library's CSS, including the CSS of components the consumer never imports.                |
+| `false`        | Missing styles. The bundler is told the CSS imports are safe to remove; webpack removes all of them. |
+| `["**/*.css"]` | Only the CSS of the components the consumer imports.                                                 |
+
+```json
+{
+  "sideEffects": ["**/*.css"]
+}
+```
+
+Two more things are needed for the last row to hold:
+
+- **Build with `output.preserveModules: true`**, or with one entry per component. In a single-file bundle every CSS import sits in the same module, so importing one component loads all of the CSS.
+- **Import global stylesheets from your entry file, and list the built entry too.** A stylesheet imported only for its side effect (`import "./theme.global.css"`) gives the importing JS module a side effect as well, so that module has to be listed or bundlers skip it:
+
+  ```json
+  {
+    "sideEffects": ["**/*.css", "./dist/index.js"]
+  }
+  ```
+
+### In your own build
+
+Rollup can also drop side-effect imports while it builds the library itself: with `treeshake.moduleSideEffects`, with the `"smallest"` preset, or when [`@rollup/plugin-node-resolve`](https://github.com/rollup/plugins/tree/master/packages/node-resolve) applies your `sideEffects` field to your own source files. The plugin marks the CSS imports it generates as side effects, so they are kept in all of these cases without any configuration.
+
+The one case it cannot cover is a source module that your `sideEffects` field declares side-effect free and that Rollup never runs, typically a file that only re-exports. A stylesheet imported from such a file is dropped along with it. Import the stylesheet from the entry file instead, add the source file to `sideEffects`, or set `ignoreSideEffectsForRoot: true` in `@rollup/plugin-node-resolve`.
 
 ## Options
 

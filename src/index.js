@@ -55,6 +55,23 @@ const defaultLoaders = [
 
 const toPosix = (p) => p.replace(/\\/g, "/")
 
+// Whether Rollup would treat the import of a placeholder as side-effect free
+// and remove it. The plugin's resolveId flags its placeholders as having side
+// effects, but Rollup's `external` option and resolvers that run earlier are
+// asked first. When one of them claims the placeholder, it gets the build's
+// default for externals instead, which is "no side effects" under
+// `treeshake.moduleSideEffects: false` or "no-external".
+const isSideEffectFreeImport = async (context, specifier, importer) => {
+  try {
+    const resolved = await context.resolve(specifier, importer, {skipSelf: false})
+    return resolved?.moduleSideEffects === false
+  } catch {
+    // This is only a probe: Rollup reports the failure when it resolves the
+    // import itself.
+    return false
+  }
+}
+
 // Normalize Rollup's `output` (single object | array | undefined) to a list
 // of output directories. For a `file`-only output, derive the dir.
 const collectOutputDirs = (output) => {
@@ -168,27 +185,41 @@ const libStylePlugin = (options = {}) => {
       })
 
       let importStr = ""
+      let moduleSideEffects = null
       if (importCSS) {
+        let specifier
         if (useLegacyInjection) {
           const cssFileInjectedPath = customCSSInjectedPath ? customCSSInjectedPath(cssFilePath) : cssFilePath
-          importStr = `import "${MAGIC_PATH}${cssFileInjectedPath.replace(loader.regex, ".css")}";\n`
+          specifier = `${MAGIC_PATH}${cssFileInjectedPath.replace(loader.regex, ".css")}`
         } else {
-          importStr = `import "${MARKER_PREFIX}${refId}";\n`
+          specifier = `${MARKER_PREFIX}${refId}`
         }
+        importStr = `import "${specifier}";\n`
+
+        // Importing the stylesheet is this module's side effect. Declare it,
+        // otherwise Rollup drops the import (and the CSS is never loaded)
+        // whenever the module was resolved as side-effect free: a package.json
+        // "sideEffects" field applied by a resolver, or
+        // `treeshake.moduleSideEffects`. Turning tree-shaking off for the
+        // module is the fallback for when flagging the import isn't possible.
+        moduleSideEffects = (await isSideEffectFreeImport(this, specifier, id)) ? "no-treeshake" : true
       }
 
       return {
         code: importStr + postCssResult.code,
         map: {mappings: ""},
+        moduleSideEffects,
       }
     },
 
     resolveId(source) {
       if (typeof source !== "string") return null
-      if (source.startsWith(MARKER_PREFIX)) return {id: source, external: true}
+      // `moduleSideEffects: true` keeps the import when externals are otherwise
+      // treated as side-effect free (`treeshake.moduleSideEffects`).
+      if (source.startsWith(MARKER_PREFIX)) return {id: source, external: true, moduleSideEffects: true}
       // Legacy placeholders are rewritten in renderChunk. Mark them external
       // here so Rollup doesn't warn about them as unresolved imports.
-      if (useLegacyInjection && source.startsWith(MAGIC_PATH)) return {id: source, external: true}
+      if (useLegacyInjection && source.startsWith(MAGIC_PATH)) return {id: source, external: true, moduleSideEffects: true}
       return null
     },
 
